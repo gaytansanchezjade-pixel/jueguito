@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<title>Kirby - Versión mejorada FINAL</title>
+<script src="https://cdn.jsdelivr.net/npm/phaser@3.55.2/dist/phaser.js"></script>
+<style>
+  body { margin: 0; background: #000; }
+  canvas { display:block; margin:0 auto; }
+</style>
+</head>
+<body>
+<script>
+
+const WIDTH = 800;
+const HEIGHT = 600;
+
+let config = {
+    type: Phaser.AUTO,
+    width: WIDTH,
+    height: HEIGHT,
+    physics: {
+        default: 'arcade',
+        arcade: {
+            gravity: { y: 500 },
+            debug: false
+        }
+    },
+    scene: { preload, create, update }
+};
+
+let game = new Phaser.Game(config);
+let player, cursors, coins, bombs, platforms;
+let score = 0, scoreText;
+let gameOver = false;
+
+// AUDIO fallback
+let audioContext = null;
+function beep(freq = 880, duration = 0.08) {
+    if (!audioContext) {
+        try { audioContext = new (window.AudioContext || window.webkitAudioContext)(); }
+        catch (e) { return; }
+    }
+    const o = audioContext.createOscillator();
+    const g = audioContext.createGain();
+    o.type = 'sine';
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(0.001, audioContext.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.25, audioContext.currentTime + 0.02);
+    o.connect(g);
+    g.connect(audioContext.destination);
+    o.start();
+    g.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + duration);
+    o.stop(audioContext.currentTime + duration + 0.05);
+}
+
+function preload() {
+    this.load.image('bg', 'sakura.png');
+    this.load.image('platform', 'platform.png');
+    this.load.image('coin', 'fili.png');
+    this.load.image('bomb', 'bum.png');
+    this.load.spritesheet('kirby', 'kirby.png', { frameWidth: 32, frameHeight: 32 });
+
+    this.load.audio('jump', ['jump.mp3']);
+    this.load.audio('coinSound', ['coin.mp3']);
+    this.load.audio('explode', ['explode.mp3']);
+}
+
+function create() {
+
+    this.add.image(WIDTH/2, HEIGHT/2, 'bg').setScale(1.15);
+
+    platforms = this.physics.add.staticGroup();
+
+    let floor = platforms.create(WIDTH/2, HEIGHT + 40, 'platform');
+    floor.displayWidth = WIDTH;
+    floor.displayHeight = 80;
+    floor.alpha = 0;
+    floor.refreshBody();
+
+    let p1 = createPlatform(platforms, 120, 480, 220);
+    let p2 = createPlatform(platforms, 680, 480, 220);
+    let p3 = createPlatform(platforms, 220, 340, 160);
+    let p4 = createPlatform(platforms, 580, 260, 160);
+    let p5 = createPlatform(platforms, 400, 200, 140);
+
+    player = this.physics.add.sprite(120, 120, 'kirby').setScale(2);
+    player.setBounce(0.05);
+    player.setCollideWorldBounds(true);
+
+    this.anims.create({ key: 'left', frames: this.anims.generateFrameNumbers('kirby', { start: 0, end: 2 }), frameRate: 10, repeat: -1 });
+    this.anims.create({ key: 'turn', frames: [{ key: 'kirby', frame: 3 }], frameRate: 20 });
+    this.anims.create({ key: 'right', frames: this.anims.generateFrameNumbers('kirby', { start: 4, end: 6 }), frameRate: 10, repeat: -1 });
+
+    cursors = this.input.keyboard.createCursorKeys();
+
+    coins = this.physics.add.group();
+
+    const placeCoins = (plat, count) => {
+        let left = plat.x - plat.displayWidth/2 + 25;
+        let right = plat.x + plat.displayWidth/2 - 25;
+        for (let i = 0; i < count; i++) {
+            let x = Phaser.Math.Between(left, right);
+            let y = plat.y - (plat.displayHeight / 2) - 18;
+
+            let c = coins.create(x, y, 'coin');
+            c.setBounceY(0);
+            c.setScale(0.7);
+            c.body.allowGravity = false;
+        }
+    };
+
+    placeCoins(p1, 3);
+    placeCoins(p2, 3);
+    placeCoins(p3, 2);
+    placeCoins(p4, 2);
+    placeCoins(p5, 1);
+
+    bombs = this.physics.add.group();
+
+    scoreText = this.add.text(16, 16, 'Score: 0', { fontSize: '28px', fill: '#000' });
+
+    this.physics.add.collider(player, platforms);
+    this.physics.add.collider(coins, platforms);
+    this.physics.add.collider(bombs, platforms);
+
+    this.physics.add.overlap(player, coins, collectCoin, null, this);
+    this.physics.add.collider(player, bombs, hitBomb, null, this);
+}
+
+function createPlatform(group, x, y, width) {
+    let p = group.create(x, y, 'platform');
+    p.displayWidth = width;
+    p.displayHeight = 36;
+    p.refreshBody();
+    return p;
+}
+
+function update() {
+    if (gameOver) return;
+
+    // ----------- MOVIMIENTO DE KIRBY ----------
+    if (cursors.left.isDown) {
+        player.setVelocityX(-220);
+        player.anims.play('left', true);
+    } else if (cursors.right.isDown) {
+        player.setVelocityX(220);
+        player.anims.play('right', true);
+    } else {
+        player.setVelocityX(0);
+        player.anims.play('turn');
+    }
+
+    if (
+        Phaser.Input.Keyboard.JustDown(cursors.up) &&
+        (player.body.blocked.down || player.body.touching.down)
+    ) {
+        player.setVelocityY(-430);
+        if (this.sound.get('jump')) this.sound.play('jump'); 
+        else beep(760, 0.1);
+    }
+
+    // ----------- MOVIMIENTO DE LA BOMBA ----------
+    bombs.getChildren().forEach(bomb => {
+
+        bomb.allowGravity = true; // no puede volar
+
+        // velocidad horizontal equilibrada
+        let speed = 130; // velocidad media
+
+        // decide hacia dónde caminar
+        if (player.x < bomb.x) bomb.setVelocityX(-speed);
+        else bomb.setVelocityX(speed);
+
+        // SALTO cuando toca suelo
+        if (!bomb.nextJump) bomb.nextJump = Date.now();
+
+        if (bomb.body.blocked.down && Date.now() > bomb.nextJump) {
+            bomb.setVelocityY(-380); // salto suave
+            bomb.nextJump = Date.now() + Phaser.Math.Between(700, 1200);
+        }
+
+        // SALTO para cambiar entre plataformas cuando el jugador está arriba
+        if (
+            bomb.body.blocked.down &&
+            player.y < bomb.y - 30 &&
+            Math.abs(player.x - bomb.x) < 100
+        ) {
+            bomb.setVelocityY(-460);
+        }
+
+        // SALTO extra si se queda atorado en un borde
+        if (Math.abs(bomb.body.velocity.x) < 10 && bomb.body.blocked.down) {
+            bomb.setVelocityY(-420);
+        }
+
+    });
+}
+
+function collectCoin(player, coin) {
+    coin.disableBody(true, true);
+
+    if (this.sound.get('coinSound')) this.sound.play('coinSound');
+    else beep(1100, 0.1);
+
+    score += 10;
+    scoreText.setText('Score: ' + score);
+
+    if (coins.countActive(true) === 0) {
+
+        platforms.getChildren().forEach(p => {
+            if (p.alpha === 0) return;
+
+            if (p.displayWidth < WIDTH - 5) {
+                let x = Phaser.Math.Between(p.x - p.displayWidth/2 + 25, p.x + p.displayWidth/2 - 25);
+                let y = p.y - (p.displayHeight / 2) - 18;
+
+                let c = coins.create(x, y, 'coin');
+                c.setScale(0.7);
+                c.body.allowGravity = false;
+            }
+        });
+
+        // NUEVA BOMBA
+        let x = Phaser.Math.Between(40, WIDTH - 40);
+        let bomb = bombs.create(x, 16, 'bomb');
+
+        bomb.setBounce(0.2);
+        bomb.setCollideWorldBounds(true);
+        bomb.setScale(1.25);
+
+        bomb.allowGravity = true;
+
+        // velocidad inicial
+        bomb.setVelocity(
+            Phaser.Math.Between(-120, 120),
+            -300
+        );
+    }
+}
+
+function hitBomb(player, bomb) {
+    if (this.sound.get('explode')) this.sound.play('explode');
+    else beep(200, 0.2);
+
+    this.physics.pause();
+    player.setTint(0xff0000);
+    player.anims.play('turn');
+    gameOver = true;
+
+    this.add.text(WIDTH/2 - 150, HEIGHT/2 - 40, 'GAME OVER',
+    { fontSize: '64px', fill: '#ff0000' });
+}
+
+</script>
+</body>
+</html>
